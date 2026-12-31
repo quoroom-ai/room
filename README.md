@@ -472,6 +472,11 @@ npm run dev:isolated:with-cloud:win # Windows isolated + cloud
 npm run build:windows:local # Local Windows build (PowerShell)
 ```
 
+The crypto top-up dialog lists the networks checked by the balance service. To also offer
+a third-party Solana USDC to Base quote, set `VITE_USDC_BRIDGE=bitpont` in the build
+environment before running `npm run build:ui`. The link is off by default. It opens
+Bitpont without including the room address or an amount. Provider fees may apply.
+
 ### Docker (cloud runtime)
 
 ```bash
