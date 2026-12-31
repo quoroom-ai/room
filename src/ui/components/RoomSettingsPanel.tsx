@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { usePolling } from '../hooks/usePolling'
+import { topUpNetworks, topUpTokens, getUsdcBridge } from '../lib/wallet-top-up'
 import { api } from '../lib/client'
 import { APP_MODE, getCachedToken } from '../lib/auth'
 import {
@@ -269,10 +270,13 @@ function WithdrawModal({ roomId, onChainBalance, onClose, onSuccess }: {
 
 export function RoomSettingsPanel({ roomId }: RoomSettingsPanelProps): React.JSX.Element {
   const { data: rooms, refresh } = usePolling<Room[]>(() => api.rooms.list(), 60000)
-  const { data: wallet, refresh: refreshWallet } = usePolling<Wallet | null>(
+  const { data: polledWallet, refresh: refreshWallet } = usePolling<Wallet | null>(
     () => roomId ? api.wallet.get(roomId).catch(() => null) : Promise.resolve(null),
     60000
   )
+  // Polling retains the last response while the selected room changes.
+  const wallet = polledWallet?.roomId === roomId ? polledWallet : null
+  const usdcBridge = getUsdcBridge(roomId, wallet, import.meta.env.VITE_USDC_BRIDGE)
   const { data: revenueSummary, refresh: refreshRevenueSummary } = usePolling<RevenueSummary | null>(
     () => roomId ? api.wallet.summary(roomId) : Promise.resolve(null),
     60000
@@ -387,7 +391,7 @@ export function RoomSettingsPanel({ roomId }: RoomSettingsPanelProps): React.JSX
   const [archiveBusy, setArchiveBusy] = useState(false)
   const [archiveError, setArchiveError] = useState<string | null>(null)
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false)
-  const [showCryptoTopUp, setShowCryptoTopUp] = useState(false)
+  const [topUpAddress, setTopUpAddress] = useState<string | null>(null)
   const [showWithdraw, setShowWithdraw] = useState(false)
   const [refreshingBalance, setRefreshingBalance] = useState(false)
   const [showSetupGuide, setShowSetupGuide] = useState(false)
@@ -408,6 +412,15 @@ export function RoomSettingsPanel({ roomId }: RoomSettingsPanelProps): React.JSX
   useEffect(() => {
     api.settings.get('keeper_user_number').then(v => setKeeperUserNumber(v ?? null)).catch(() => {})
   }, [])
+
+  const previousRoomId = useRef(roomId)
+  useEffect(() => {
+    if (previousRoomId.current === roomId) return
+    previousRoomId.current = roomId
+    setTopUpAddress(null)
+    setShowWithdraw(false)
+    if (roomId) refreshWallet()
+  }, [roomId, refreshWallet])
 
   // Auto-open setup popup flow once immediately after creating a room.
   useEffect(() => {
@@ -1715,7 +1728,7 @@ export function RoomSettingsPanel({ roomId }: RoomSettingsPanelProps): React.JSX
                       Top Up from Card
                     </a>
                     <button
-                      onClick={() => setShowCryptoTopUp(true)}
+                      onClick={() => setTopUpAddress(wallet.address)}
                       className="flex-1 py-2 text-sm font-medium text-center text-text-primary bg-surface-tertiary hover:bg-surface-hover rounded-lg transition-colors"
                     >
                       Top Up with Crypto
@@ -1967,14 +1980,14 @@ export function RoomSettingsPanel({ roomId }: RoomSettingsPanelProps): React.JSX
         />
       )}
 
-      {showCryptoTopUp && wallet && (
+      {wallet && topUpAddress === wallet.address && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-          onClick={e => { if (e.target === e.currentTarget) setShowCryptoTopUp(false) }}
+          onClick={e => { if (e.target === e.currentTarget) setTopUpAddress(null) }}
         >
-          <div className="bg-surface-primary rounded-2xl shadow-2xl w-full max-w-sm mx-4 p-6 relative">
+          <div className="bg-surface-primary rounded-2xl shadow-2xl w-full max-w-sm mx-4 p-6 relative max-h-[90vh] overflow-y-auto">
             <button
-              onClick={() => setShowCryptoTopUp(false)}
+              onClick={() => setTopUpAddress(null)}
               className="absolute top-4 right-4 text-text-muted hover:text-text-secondary text-lg leading-none transition-colors"
               aria-label="Close"
             >
@@ -1983,28 +1996,41 @@ export function RoomSettingsPanel({ roomId }: RoomSettingsPanelProps): React.JSX
             <h2 className="text-lg font-bold text-text-primary mb-4">Top Up with Crypto</h2>
             <div className="space-y-3">
               <p className="text-sm text-text-secondary">
-                Send USDC or USDT to the wallet address below. The balance updates automatically.
+                Only send the tokens below on a listed network. Transfers on other networks will not appear in the room balance.
               </p>
               <div className="bg-surface-secondary rounded-lg p-3">
                 <div className="text-xs text-text-muted mb-1">Wallet address</div>
                 <div className="flex items-center gap-2">
-                  <code className="text-xs text-text-primary font-mono truncate flex-1">{wallet.address}</code>
+                  <code className="text-xs text-text-primary font-mono min-w-0 break-all flex-1">{wallet.address}</code>
                   <CopyAddressButton address={wallet.address} />
                 </div>
               </div>
               <div className="bg-surface-secondary rounded-lg p-3">
                 <div className="text-xs text-text-muted mb-1">Supported chains</div>
-                <div className="text-sm text-text-primary">Base, Ethereum, Arbitrum, Optimism, Polygon</div>
+                <div className="text-sm text-text-primary">{topUpNetworks}</div>
               </div>
               <div className="bg-surface-secondary rounded-lg p-3">
                 <div className="text-xs text-text-muted mb-1">Supported tokens</div>
-                <div className="text-sm text-text-primary">USDC, USDT</div>
+                <div className="text-sm text-text-primary">{topUpTokens}</div>
               </div>
               <p className="text-xs text-text-muted">
-                Same address works on all EVM chains. Send from any exchange or wallet. Balance is aggregated across all networks.
+                For USDC, choose native USDC. The balance check excludes USDC.e. Verify the network and address before sending.
               </p>
+              {usdcBridge && (
+                <details className="text-sm text-text-secondary">
+                  <summary className="cursor-pointer">Have USDC on Solana?</summary>
+                  <p className="my-2">
+                    Bridge to your own wallet on Base first. Review fees and the amount received.
+                    Once it arrives, send native USDC on Base to the room address above.
+                    Keep ETH on Base for gas.
+                  </p>
+                  <a href={usdcBridge} target="_blank" rel="noopener noreferrer" className="underline">
+                    Check a Solana to Base quote on Bitpont (external)
+                  </a>
+                </details>
+              )}
               <button
-                onClick={() => setShowCryptoTopUp(false)}
+                onClick={() => setTopUpAddress(null)}
                 className="w-full py-2 text-sm font-medium text-center text-text-primary bg-surface-tertiary hover:bg-surface-hover rounded-lg transition-colors"
               >
                 Done
